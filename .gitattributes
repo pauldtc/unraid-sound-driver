@@ -1,0 +1,8 @@
+# Scripts run inside Linux containers and on Unraid: keep LF line endings
+# even with core.autocrlf=true on Windows.
+*.sh     text eol=lf
+*.py     text eol=lf
+*.plg    text eol=lf
+*.config text eol=lf
+*.txt    text eol=lf
+*.txz    binary

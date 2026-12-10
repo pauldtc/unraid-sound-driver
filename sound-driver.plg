@@ -1,19 +1,29 @@
 <?xml version="1.0" standalone="yes"?>
 <!DOCTYPE PLUGIN [
 <!ENTITY name "sound-driver">
-<!ENTITY author "ich777">
-<!ENTITY version "2022.07.21">
+<!ENTITY author "pauldtc">
+<!ENTITY version "2026.12.10">
 <!ENTITY launch "Settings/sound-driver">
-<!ENTITY gitURL "https://github.com/&author;/unraid-&name;/raw/master">
+<!ENTITY repo "&author;/unraid-&name;">
+<!ENTITY gitURL "https://github.com/&repo;/raw/master">
 <!ENTITY pluginURL "&gitURL;/&name;.plg">
+<!ENTITY pkgversion "2022.07.21">
 <!ENTITY md5 "22fad02435056461129a8c831703e6dc">
 <!ENTITY plugin "/boot/config/plugins/&name;">
 <!ENTITY emhttp "/usr/local/emhttp/plugins/&name;">
 <!ENTITY packages "/boot/config/plugins/&name;/packages">
 ]>
-<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.9.2" support="https://forums.unraid.net/topic/92865-support-ich777-nvidiadvb-kernel-helperbuilder-docker/">
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" min="6.9.2" support="https://github.com/&repo;/issues">
 
 <CHANGES>
+
+###2026.12.10
+- Support for Unraid 7.4.1 (kernel 6.18.64); based on ich777's plugin, whose repository is archived
+- Sound Driver packages are now built and published from this repository (source/build.sh)
+- Unload the sound modules Unraid loads at boot before installing the package
+- ALSA tools now match the libasound that ships with Unraid instead of replacing it
+- Keep settings when a download fails
+- Removed Plugin Update Helper, it only knows the archived upstream repository
 
 ###2022.07.21
 - Version detection from package via GitHub API
@@ -36,12 +46,12 @@
 
 <FILE Run="/bin/bash">
 <INLINE>
-  rm -f $(ls /boot/config/plugins/&name;/&name;*.txz 2&gt;/dev/null|grep -v '&version;')
+  rm -f $(ls /boot/config/plugins/&name;/&name;*.txz 2&gt;/dev/null|grep -v '&pkgversion;')
 </INLINE>
 </FILE>
 
-<FILE Name="/boot/config/plugins/&name;/&name;-&version;.txz" Run="upgradepkg --install-new">
-<URL>&gitURL;/packages/&name;-&version;.txz</URL>
+<FILE Name="/boot/config/plugins/&name;/&name;-&pkgversion;.txz" Run="upgradepkg --install-new">
+<URL>&gitURL;/packages/&name;-&pkgversion;.txz</URL>
 <MD5>&md5;</MD5>
 </FILE>
 
@@ -49,7 +59,7 @@
 <INLINE>
 **Sound Driver**
 
-This package contains the Sound Drivers (and also a custom ALSA build) that enables you to make use of your Soundcard in Unraid.
+This package contains the Sound Drivers and the ALSA tools that enable you to make use of your Soundcard in Unraid.
 </INLINE>
 </FILE>
 
@@ -63,7 +73,8 @@ if wget -q -nc --show-progress --progress=bar:force:noscroll -O "&packages;/${KE
   if [ "$(md5sum &packages;/${KERNEL_V%%-*}/${LAT_PACKAGE} | awk '{print $1}')" != "$(cat &packages;/${KERNEL_V%%-*}/${LAT_PACKAGE}.md5 | awk '{print $1}')" ]; then
     echo
     echo "---CHECKSUM ERROR!---"
-    rm -rf &plugin; &emhttp;
+    rm -f "&packages;/${KERNEL_V%%-*}/${LAT_PACKAGE}" "&packages;/${KERNEL_V%%-*}/${LAT_PACKAGE}.md5"
+    rm -rf &emhttp;
     exit 1
   fi
   echo
@@ -71,14 +82,23 @@ if wget -q -nc --show-progress --progress=bar:force:noscroll -O "&packages;/${KE
 else
   echo
   echo "------------------------Can't download Sound Drivers-------------------------"
-  rm -rf &plugin; &emhttp;
+  rm -f "&packages;/${KERNEL_V%%-*}/${LAT_PACKAGE}" "&packages;/${KERNEL_V%%-*}/${LAT_PACKAGE}.md5"
+  rm -rf &emhttp;
   exit 1
 fi
 }
 
 check() {
 if ! ls -1 &packages;/${KERNEL_V%%-*}/ | grep -q "${PACKAGE}" ; then
-  LAT_PACKAGE="$(wget -qO- https://api.github.com/repos/ich777/unraid-sound-driver/releases/tags/${KERNEL_V} | jq -r '.assets[].name' | grep "${PACKAGE}" | grep -E -v '\.md5$' | sort -V | tail -1)"
+  LAT_PACKAGE="$(wget -qO- https://api.github.com/repos/&repo;/releases/tags/${KERNEL_V} | jq -r '.assets[].name' 2&gt;/dev/null | grep "${PACKAGE}" | grep -E -v '\.md5$' | sort -V | tail -1)"
+  if [ -z "${LAT_PACKAGE}" ]; then
+    echo
+    echo "-----------No Sound Drivers found for kernel ${KERNEL_V}!------------"
+    echo "---Build them with source/build.sh and publish them as release ${KERNEL_V}---"
+    echo "---in https://github.com/&repo;---"
+    rm -rf &emhttp;
+    exit 1
+  fi
   echo
   echo "--------------------------Downloading Sound Drivers--------------------------"
   echo "---------This could take some time, please don't close this window!----------"
@@ -89,9 +109,25 @@ else
 fi
 }
 
+unload_stock() {
+# Unraid ships part of the sound stack and udev loads it at boot, before
+# plugins are installed. The package replaces those modules, so unload them
+# first: only modules from the package may end up loaded.
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  LOADED="$(for m in $(awk '{print $1}' /proc/modules); do case "$(modinfo -n "$m" 2&gt;/dev/null)" in */kernel/sound/*) echo "$m" ;; esac; done)"
+  if [ -z "${LOADED}" ]; then
+    return 0
+  fi
+  for m in ${LOADED}; do
+    rmmod "$m" 2&gt;/dev/null
+  done
+done
+return 1
+}
+
 install() {
 # Install Sound Drivers
-/sbin/installpkg "&packages;/${KERNEL_V%%-*}/${PACKAGE}*.txz"
+/sbin/installpkg "&packages;/${KERNEL_V%%-*}/"${PACKAGE}*.txz
 depmod -a 2>/dev/null
 sleep 1
 udevadm control --reload 2>/dev/null &amp;&amp; udevadm trigger --action=add 2>/dev/null
@@ -121,7 +157,7 @@ echo -n "$(aplay -L | grep "CARD")" > /tmp/sound_outputs
 # Define Variables
 KERNEL_V="$(uname -r)"
 PACKAGE="sound"
-DL_URL="https://github.com/ich777/unraid-sound-driver/releases/download/$KERNEL_V"
+DL_URL="https://github.com/&repo;/releases/download/$KERNEL_V"
 
 if [ ! -d "&packages;/${KERNEL_V%%-*}" ]; then
   mkdir -p "&packages;/${KERNEL_V%%-*}"
@@ -135,11 +171,20 @@ fi
 #Check for old packages
 rm -rf $(ls -d &packages;/* | grep -v "${KERNEL_V%%-*}")
 
+#Plugin Update Helper from earlier versions is no longer used
+rm -f &plugin;/plugin_update_helper
+
 #Check if Sound Drivers are already downloaded and installed
 check
-if [ ! -f /usr/sbin/alsactl ]; then
+if ! ls /var/log/packages/ 2&gt;/dev/null | grep -q "^${PACKAGE}-.*-${KERNEL_V}-" ; then
   echo
   echo "-------------------Installing Sound Drivers, please wait!--------------------"
+  if ! unload_stock ; then
+    echo
+    echo "------Sound modules are in use, reboot to finish installing Sound Drivers------"
+    echo
+    exit 0
+  fi
   install &gt; /dev/null
   activate
   echo
@@ -152,46 +197,6 @@ else
   echo
 fi
 
-#Check if Plugin Update Helper is downloaded and up-to-date
-if [ ! -f &plugin;/plugin_update_helper ]; then
-  wget -q -T 5 -O &plugin;/plugin_update_helper "https://raw.githubusercontent.com/ich777/unraid-plugin_update_helper/master/plugin_update_helper"
-else
-  CUR_V="$(grep -E "Plugin-Update-Helper version:" &plugin;/plugin_update_helper | awk '{print $4}')"
-  if [ ! -s /tmp/update-helper ]; then
-    echo "$(wget -T5 -qO- https://raw.githubusercontent.com/ich777/unraid-plugin_update_helper/master/plugin_update_helper | grep -E "Plugin-Update-Helper version:" | awk '{print $4}')" > /tmp/update-helper
-    AVAIL_V="$(cat /tmp/update-helper)"
-  else
-    AVAIL_V="$(cat /tmp/update-helper)"
-  fi
-  if [ ! -z "$AVAIL_V" ]; then
-    COMPARE="$(sort -V &lt;(echo -e "${AVAIL_V}\n$CUR_V") | tail -1)"
-    if [ "$CUR_V" != "$COMPARE" ]; then
-      wget -q -T 5 -O &plugin;/plugin_update_helper "https://raw.githubusercontent.com/ich777/unraid-plugin_update_helper/master/plugin_update_helper"
-    fi
-  fi
-fi
-
-#Check if Plugin Update Helper is installed and up to date
-if [ ! -f /usr/bin/plugin_update_helper ]; then
-  cp &plugin;/plugin_update_helper /usr/bin/plugin_update_helper
-  chmod +x /usr/bin/plugin_update_helper
-else
-  PLUGIN_V="$(grep -E "Plugin-Update-Helper version:" &plugin;/plugin_update_helper | awk '{print $4}')"
-  INST_V="$(grep -E "Plugin-Update-Helper version:" /usr/bin/plugin_update_helper | awk '{print $4}')"
-  COMPARE="$(sort -V &lt;(echo -e "${PLUGIN_V}\n$INST_V") | tail -1)"
-  if [ "$INST_V" != "$COMPARE" ]; then
-    kill $(ps aux | grep -E "inotifywait -q /boot/changes.txt -e move_self,delete_self" | grep -v "grep -E inotifywait" | awk '{print $2}') 2>/dev/null
-    sleep 1
-    cp &plugin;/plugin_update_helper /usr/bin/plugin_update_helper
-    chmod +x /usr/bin/plugin_update_helper
-  fi
-fi
-
-#Start Plugin Update Helper
-if [ -z "$(ps aux | grep -E "inotifywait -q /boot/changes.txt -e move_self,delete_self" | grep -v "grep -E inotifywait" | awk '{print $2}')" ]; then
-  echo "/usr/bin/plugin_update_helper" | at now &gt; /dev/null 2&gt;&amp;1
-fi
-
 </INLINE>
 </FILE>
 
@@ -202,7 +207,7 @@ echo "--------------------------------"
 echo "---Uninstalling Sound Drivers---"
 echo "--------------------------------"
 # Remove plugin related files
-removepkg &name;-&version;.txz
+removepkg &name;-&pkgversion;.txz
 rm -rf &emhttp;
 rm -rf &plugin;
 echo
